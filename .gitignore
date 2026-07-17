@@ -1,0 +1,15 @@
+# Build folders
+/build/
+build/
+*.exe
+*.dll
+*.user
+.qmake.stash
+.qtc_clangd/
+*.o
+*.obj
+*.pdb
+*.iobj
+*.ipdb
+vcpkg_installed/
+*.autosave

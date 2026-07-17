@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/">
+        <file>Main.qml</file>
+        <file>Theme.qml</file>
+        <file>CameraPane.qml</file>
+        <file>CircularGauge.qml</file>
+        <file>CircularTimer.qml</file>
+    </qresource>
+</RCC>
