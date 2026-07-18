@@ -36,6 +36,7 @@ add_executable(DTS-1
     balltracker.h
     balltracker.cpp
     balldetectorworker.h balldetectorworker.cpp
+    README.md
 
 
 )
