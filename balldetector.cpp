@@ -50,15 +50,23 @@ bool BallDetector::detectBall(const cv::Mat &frame, cv::Point &center, float &ra
     cv::cvtColor(frame, hsv, cv::COLOR_BGR2HSV);
 
     cv::Mat mask;
-    cv::inRange(hsv, cv::Scalar(20, 40, 40), cv::Scalar(75, 255, 255), mask);
+    cv::Scalar lower_bounds(28, 100, 130);
+    cv::Scalar upper_bounds(50, 255, 255);
 
-    cv::Mat kernel = cv::Mat::ones(8, 8, CV_8U);
-    cv::dilate(mask, mask, kernel, cv::Point(-1, -1), 3);
-    cv::erode(mask, mask, kernel, cv::Point(-1, -1), 3);
+    cv::inRange(hsv, lower_bounds, upper_bounds, mask);
+    // ELLIPSE kernel instead of Mat::ones- it performs better for balls/round objects
+    cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(7, 7));
 
+    // 1. OPENING: Removes background noise (shrinks the ball slightly)
+    cv::morphologyEx(mask, mask, cv::MORPH_OPEN, kernel, cv::Point(-1, -1), 2);
+
+    // 2. CLOSING: Fills holes
+    cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, kernel, cv::Point(-1, -1), 2);
+
+    // 3. NEW: Expand the remaining bright core back out to the true size of the ball
+    cv::dilate(mask, mask, kernel, cv::Point(-1, -1), 3); // Increase '3' to make the red circle larger
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-
     if (contours.empty()) {
         return false;
     }

@@ -17,8 +17,8 @@ BallTracker::BallTracker(QObject *parent) : QObject(parent)
     connect(this, &BallTracker::requestInference,
             m_worker, &BallDetectorWorker::processFrame);
 
-    connect(m_worker, &BallDetectorWorker::detectionDone,
-            this, &BallTracker::onDetectionDone);
+    connect(m_worker, &BallDetectorWorker::frameProcessed,
+            this, &BallTracker::onFrameProcessed);
 
     // 4. Ensure worker is deleted when thread stops
     connect(&m_inferenceThread, &QThread::finished,
@@ -50,36 +50,19 @@ void BallTracker::onVideoFrameChanged(const QVideoFrame &frame)
     emit requestInference(matFrame);
 }
 
-void BallTracker::onDetectionDone(float x, float y, float radius, float frameWidth, float frameHeight)
+void BallTracker::onFrameProcessed(cv::Mat processedFrame, float x, float y, float radius, float frameWidth, float frameHeight)
 {
-    // 1. Unlock the gate so the camera can send the next frame
-    m_isProcessing.store(false);
-
-    // 2. Evaluate the detection
+    // 1. Evaluate the detection for the servos
     if (x >= 0.0f && y >= 0.0f) {
-        // TARGET ACQUIRED
-        m_missedFrames = 0; // Reset patience counter
+        m_missedFrames = 0;
 
-        // Update temporal memory with latest coordinates
-        m_lastX = x;
-        m_lastY = y;
-        m_lastRadius = radius;
-
-        // Broadcast coordinates to QML UI Reticle
-        emit targetUpdated(m_lastX, m_lastY, m_lastRadius, frameWidth, frameHeight, true);
-
-        // --- SERVO P-CONTROLLER MATH ---
         float frameCenterX = frameWidth / 2.0f;
         float frameCenterY = frameHeight / 2.0f;
-
         float errorX = x - frameCenterX;
         float errorY = y - frameCenterY;
 
-        // Proportional gain for smooth, decelerated tracking
         float kpPan = 0.008f;
         float kpTilt = 0.008f;
-
-        // Deadzone (in pixels): Target must move outside this radius before motors engage
         float deadzone = 40.0f;
 
         if (std::abs(errorX) > deadzone) {
@@ -89,27 +72,40 @@ void BallTracker::onDetectionDone(float x, float y, float radius, float frameWid
             m_currentTilt += (errorY * kpTilt);
         }
 
-        // Constrain servo angles to physical hardware limits (0 to 180 degrees)
         m_currentPan = std::clamp(m_currentPan, 0.0f, 180.0f);
         m_currentTilt = std::clamp(m_currentTilt, 0.0f, 180.0f);
 
         emit moveServos(static_cast<int>(m_currentPan), static_cast<int>(m_currentTilt));
-
     } else {
-        // TARGET LOST OR OCCLUDED
-        m_missedFrames++; // Increment strike counter
+        m_missedFrames++;
+    }
 
-        if (m_missedFrames < MAX_MISSED_FRAMES) {
-            // PATIENCE ACTIVE: Target lost briefly. Maintain last known position.
-            emit targetUpdated(m_lastX, m_lastY, m_lastRadius, frameWidth, frameHeight, true);
-        } else {
-            // PATIENCE EXPIRED: Target lost for too long. Hide UI reticle.
-            emit targetUpdated(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
+    // 2. Convert and push the drawn OpenCV frame directly to QML
+    if (m_displaySink && !processedFrame.empty()) {
+        cv::Mat rgba;
+        cv::cvtColor(processedFrame, rgba, cv::COLOR_BGR2RGBA);
+
+        QImage img((const unsigned char*)rgba.data, rgba.cols, rgba.rows, rgba.step, QImage::Format_RGBA8888);
+
+        QVideoFrameFormat format(img.size(), QVideoFrameFormat::Format_RGBA8888);
+        QVideoFrame outFrame(format);
+
+        if (outFrame.map(QVideoFrame::WriteOnly)) {
+            memcpy(outFrame.bits(0), img.constBits(), img.sizeInBytes());
+            outFrame.unmap();
+
+            m_displaySink->setVideoFrame(outFrame);
         }
     }
+
+    // 3. Unlock the gate so the camera can send the next frame
+    m_isProcessing.store(false);
 }
 
-// ... keep existing attachSink and frameToMat implementations ...
+void BallTracker::setDisplaySink(QVideoSink *sink)
+{
+    m_displaySink = sink;
+}
 void BallTracker::attachSink(QVideoSink *sink)
 {
     if (!sink)

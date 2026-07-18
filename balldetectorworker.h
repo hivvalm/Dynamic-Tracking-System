@@ -15,7 +15,7 @@ public slots:
 
 signals:
     void detectionDone(float x, float y, float radius, float frameWidth, float frameHeight);
-
+    void frameProcessed(cv::Mat frame, float x, float y, float radius, float frameWidth, float frameHeight);
 private:
     BallDetector m_detector;
 };
