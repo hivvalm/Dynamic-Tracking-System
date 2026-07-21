@@ -12,7 +12,7 @@ TrackerWorker::TrackerWorker(QObject *parent) : QObject(parent)
     // 2. Load OpenCV's built-in YuNet Face Detector (Handles bounding boxes natively)
     QString yuNetPath = QCoreApplication::applicationDirPath() + "/models/face_detection_yunet_2023mar.onnx";
     m_faceDetector = cv::FaceDetectorYN::create(
-        yuNetPath.toStdString(), "", cv::Size(640, 640), 0.40f, 0.30f, 5000);
+        yuNetPath.toStdString(), "", cv::Size(640, 640), 0.50f, 0.30f, 5000);
 }
 
 void TrackerWorker::processFrame(const cv::Mat &frame)
@@ -95,24 +95,27 @@ void TrackerWorker::processFrame(const cv::Mat &frame)
         // Print the score on every frame so you can watch it change as you turn your head
         qDebug() << "[Re-ID] Similarity Score:" << bestScore;
 
-        // Tuned threshold for profile angle support
-        if (bestScore > 0.20f && !bestMatchEmbedding.empty()) {
+        // 1. STRICTER TRACKING THRESHOLD (0.40 instead of 0.20)
+        // Prevents jumping to a different person when the target leaves
+        if (bestScore > 0.40f && !bestMatchEmbedding.empty()) {
 
-            // --- DYNAMIC MEMORY UPDATE (EMA) ---
-            // Blend the current embedding into the target memory (90% old, 10% new)
-            float alpha = 0.10f;
-            for (size_t i = 0; i < m_targetEmbedding.size(); ++i) {
-                m_targetEmbedding[i] = (1.0f - alpha) * m_targetEmbedding[i] + alpha * bestMatchEmbedding[i];
-            }
+            // 2. PROTECTED DYNAMIC MEMORY (EMA)
+            // ONLY update memory if we are highly confident it's the same person (> 0.60)
+            // This prevents "Memory Poisoning" from accidental ID switches
+            if (bestScore > 0.60f) {
+                float alpha = 0.10f;
+                for (size_t i = 0; i < m_targetEmbedding.size(); ++i) {
+                    m_targetEmbedding[i] = (1.0f - alpha) * m_targetEmbedding[i] + alpha * bestMatchEmbedding[i];
+                }
 
-            // Re-normalize the vector after blending (Critical for cosine similarity)
-            float sum = 0.0f;
-            for (float v : m_targetEmbedding) sum += v * v;
-            float norm = std::sqrt(sum);
-            if (norm > 0) {
-                for (float &v : m_targetEmbedding) v /= norm;
+                // Re-normalize the vector after blending
+                float sum = 0.0f;
+                for (float v : m_targetEmbedding) sum += v * v;
+                float norm = std::sqrt(sum);
+                if (norm > 0) {
+                    for (float &v : m_targetEmbedding) v /= norm;
+                }
             }
-            // ----------------------------------------
 
             // Draw Cyan box for the locked target
             cv::rectangle(debugFrame, bestMatchBox, cv::Scalar(255, 255, 0), 3);
@@ -130,7 +133,6 @@ void TrackerWorker::processFrame(const cv::Mat &frame)
         } else {
             qDebug() << "[Re-ID] Target lost or occluded.";
         }
-
         // Draw generic green boxes for all OTHER people in the frame
         for (const auto& faceRect : faces) {
             if (faceRect != bestMatchBox) {
