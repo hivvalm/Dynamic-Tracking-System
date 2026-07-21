@@ -1,24 +1,28 @@
-#include "balltracker.h"
-#include "balldetectorworker.h"
+#include "targettracker.h"
+#include "trackerworker.h"
 #include <QDebug>
 #include <algorithm>
-BallTracker::BallTracker(QObject *parent) : QObject(parent)
+
+TargetTracker::TargetTracker(QObject *parent) : QObject(parent)
 {
     // CRITICAL: Teach Qt how to pass cv::Mat between threads safely
     qRegisterMetaType<cv::Mat>("cv::Mat");
 
     // 1. Create worker WITHOUT a parent
-    m_worker = new BallDetectorWorker();
+    m_worker = new TrackerWorker();
 
     // 2. Move worker to background thread
     m_worker->moveToThread(&m_inferenceThread);
 
     // 3. Connect cross-thread signals and slots
-    connect(this, &BallTracker::requestInference,
-            m_worker, &BallDetectorWorker::processFrame);
+    connect(this, &TargetTracker::requestInference,
+            m_worker, &TrackerWorker::processFrame);
 
-    connect(m_worker, &BallDetectorWorker::frameProcessed,
-            this, &BallTracker::onFrameProcessed);
+    connect(this, &TargetTracker::targetSelected,
+            m_worker, &TrackerWorker::onTargetSelected);
+
+    connect(m_worker, &TrackerWorker::frameProcessed,
+            this, &TargetTracker::onFrameProcessed);
 
     // 4. Ensure worker is deleted when thread stops
     connect(&m_inferenceThread, &QThread::finished,
@@ -28,14 +32,14 @@ BallTracker::BallTracker(QObject *parent) : QObject(parent)
     m_inferenceThread.start();
 }
 
-BallTracker::~BallTracker()
+TargetTracker::~TargetTracker()
 {
     // Safely shut down the background thread
     m_inferenceThread.quit();
     m_inferenceThread.wait();
 }
 
-void BallTracker::onVideoFrameChanged(const QVideoFrame &frame)
+void TargetTracker::onVideoFrameChanged(const QVideoFrame &frame)
 {
     // If the GPU is still busy with the last frame, DROP this frame immediately.
     if (m_isProcessing.load()) {
@@ -50,7 +54,7 @@ void BallTracker::onVideoFrameChanged(const QVideoFrame &frame)
     emit requestInference(matFrame);
 }
 
-void BallTracker::onFrameProcessed(cv::Mat processedFrame, float x, float y, float radius, float frameWidth, float frameHeight)
+void TargetTracker::onFrameProcessed(cv::Mat processedFrame, float x, float y, float radius, float frameWidth, float frameHeight)
 {
     // 1. Evaluate the detection for the servos
     if (x >= 0.0f && y >= 0.0f) {
@@ -102,20 +106,21 @@ void BallTracker::onFrameProcessed(cv::Mat processedFrame, float x, float y, flo
     m_isProcessing.store(false);
 }
 
-void BallTracker::setDisplaySink(QVideoSink *sink)
+void TargetTracker::setDisplaySink(QVideoSink *sink)
 {
     m_displaySink = sink;
 }
-void BallTracker::attachSink(QVideoSink *sink)
+
+void TargetTracker::attachSink(QVideoSink *sink)
 {
     if (!sink)
         return;
 
     connect(sink, &QVideoSink::videoFrameChanged,
-            this, &BallTracker::onVideoFrameChanged);
+            this, &TargetTracker::onVideoFrameChanged);
 }
 
-cv::Mat BallTracker::frameToMat(QVideoFrame frame)
+cv::Mat TargetTracker::frameToMat(QVideoFrame frame)
 {
     if (!frame.map(QVideoFrame::ReadOnly)) {
         qWarning() << "Failed to map QVideoFrame";
@@ -161,4 +166,3 @@ cv::Mat BallTracker::frameToMat(QVideoFrame frame)
     frame.unmap();
     return bgr;
 }
-

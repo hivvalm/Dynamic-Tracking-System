@@ -5,23 +5,32 @@
 #include <QThread>
 #include <atomic>
 #include <opencv2/opencv.hpp>
+#include <QDebug>
 
-class BallDetectorWorker; // Forward declaration
+class TrackerWorker; // Forward declaration
 
-class BallTracker : public QObject
+class TargetTracker : public QObject
 {
     Q_OBJECT
 
 public:
-    explicit BallTracker(QObject *parent = nullptr);
-    ~BallTracker();
+    explicit TargetTracker(QObject *parent = nullptr);
+    ~TargetTracker();
     Q_INVOKABLE void setDisplaySink(QVideoSink *sink);
     Q_INVOKABLE void attachSink(QVideoSink *sink);
+
+    Q_INVOKABLE void selectTargetAt(float normX, float normY) {
+        // 2. Check if the C++ bridge receives the QML call
+        qDebug() << "[C++] TargetTracker received click. Emitting signal...";
+        emit targetSelected(normX, normY);
+    }
 
 signals:
     void requestInference(const cv::Mat &frame);
     void targetUpdated(float x, float y, float radius, float frameWidth, float frameHeight, bool isVisible);
     void moveServos(int panAngle, int tiltAngle);
+
+    void targetSelected(float normX, float normY);
 
 private slots:
     void onVideoFrameChanged(const QVideoFrame &frame);
@@ -33,7 +42,7 @@ private:
     QVideoSink *m_displaySink = nullptr;
 
     QThread m_inferenceThread;
-    BallDetectorWorker *m_worker = nullptr;
+    TrackerWorker *m_worker = nullptr;
     std::atomic<bool> m_isProcessing{false};
 
     cv::Mat frameToMat(QVideoFrame frame);

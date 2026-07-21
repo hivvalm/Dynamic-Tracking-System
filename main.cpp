@@ -2,7 +2,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle> // Added for styling
-#include "balltracker.h"
+#include "targettracker.h"
 #include "serialmanager.h"
 
 int main(int argc, char *argv[])
@@ -15,15 +15,19 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
 
     SerialManager serialManager;
-    BallTracker ballTracker;
+    TargetTracker targetTracker; // <-- نام کلاس آپدیت شد
+
     // --- NEW: Wire the AI brain to the Arduino muscles ---
-    QObject::connect(&ballTracker, &BallTracker::moveServos,
+    QObject::connect(&targetTracker, &TargetTracker::moveServos,
                      &serialManager, [&serialManager](int pan, int tilt) {
                          serialManager.sendServo1(pan);
                          serialManager.sendServo2(tilt);
                      });
+
     engine.rootContext()->setContextProperty("serialManager", &serialManager);
-    engine.rootContext()->setContextProperty("ballTracker", &ballTracker);
+
+    // <-- کانتکست QML آپدیت شد تا با نام جدید مچ شود
+    engine.rootContext()->setContextProperty("targetTracker", &targetTracker);
 
     const QUrl url(QStringLiteral("qrc:/Main.qml"));
     QObject::connect(
@@ -36,8 +40,6 @@ int main(int argc, char *argv[])
         },
         Qt::QueuedConnection);
     engine.load(url);
-
-    // No BallDetector test code here! It all lives in BallDetectorWorker now.
 
     return app.exec();
 }

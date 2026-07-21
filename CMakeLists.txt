@@ -28,15 +28,16 @@ add_executable(DTS-1
     serialmanager.h
     serialmanager.cpp
 
-    balldetector.h
-    balldetector.cpp
+
+
 
     resources.qrc
 
-    balltracker.h
-    balltracker.cpp
-    balldetectorworker.h balldetectorworker.cpp
+    targettracker.h
+    targettracker.cpp
+    trackerworker.h trackerworker.cpp
     README.md
+    faceembedder.h faceembedder.cpp
 
 
 )

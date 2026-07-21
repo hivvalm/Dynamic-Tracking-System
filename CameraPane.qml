@@ -30,7 +30,8 @@ Item {
     VideoOutput {
         id: sourceOutput
         visible: false
-        Component.onCompleted: ballTracker.attachSink(sourceOutput.videoSink)
+        // UPDATED to targetTracker
+        Component.onCompleted: targetTracker.attachSink(sourceOutput.videoSink)
     }
 
     CaptureSession {
@@ -44,7 +45,22 @@ Item {
         anchors.fill: parent
         fillMode: VideoOutput.PreserveAspectFit
 
-        Component.onCompleted: ballTracker.setDisplaySink(displayOutput.videoSink)
+        // UPDATED to targetTracker
+        Component.onCompleted: targetTracker.setDisplaySink(displayOutput.videoSink)
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: (mouse) => {
+                let normX = mouse.x / width
+                let normY = mouse.y / height
+
+                // 1. Check if QML registers the click
+                console.log("[QML] Clicked at:", normX, normY)
+
+                // UPDATED to targetTracker
+                targetTracker.selectTargetAt(normX, normY)
+            }
+        }
     }
 
     Text {
