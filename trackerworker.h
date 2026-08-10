@@ -38,6 +38,8 @@ private:
     float m_clickNormX = 0.0f;
     float m_clickNormY = 0.0f;
 
+    cv::Rect m_lastTargetBox;
+
     // --- Re-ID Memory ---
     std::vector<float> m_targetEmbedding;
     bool m_isTargetLocked = false;

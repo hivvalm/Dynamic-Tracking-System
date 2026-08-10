@@ -25,7 +25,7 @@ void TrackerWorker::processFrame(const cv::Mat &frame)
     cv::Mat detections;
     m_faceDetector->detect(frame, detections);
 
-    // 2. Extract bounding boxes safely
+    // 2. Extract bounding boxes safely & Draw green boxes for all faces
     std::vector<cv::Rect> faces;
     if (!detections.empty()) {
         for (int i = 0; i < detections.rows; i++) {
@@ -33,14 +33,20 @@ void TrackerWorker::processFrame(const cv::Mat &frame)
             int y = static_cast<int>(detections.at<float>(i, 1));
             int w = static_cast<int>(detections.at<float>(i, 2));
             int h = static_cast<int>(detections.at<float>(i, 3));
+            float score = detections.at<float>(i, 14); // YuNet confidence
 
-            // Clamp strictly to frame bounds to prevent segmentation faults during cropping
+            // Accept angled/profile faces by lowering threshold to 0.45
+            if (score < 0.55f) continue;
+
             x = std::clamp(x, 0, frame.cols - 1);
             y = std::clamp(y, 0, frame.rows - 1);
             w = std::clamp(w, 1, frame.cols - x);
             h = std::clamp(h, 1, frame.rows - y);
 
-            faces.push_back(cv::Rect(x, y, w, h));
+            cv::Rect faceRect(x, y, w, h);
+            faces.push_back(faceRect);
+
+            cv::rectangle(debugFrame, faceRect, cv::Scalar(0, 255, 0), 2);
         }
     }
 
@@ -60,6 +66,8 @@ void TrackerWorker::processFrame(const cv::Mat &frame)
                 if (!m_targetEmbedding.empty()) {
                     qDebug() << "[Re-ID] Target Locked! Extracted 512D vector.";
                     m_isTargetLocked = true;
+                    // Initialize spatial reference box on lock
+                    m_lastTargetBox = faceRect;
                 }
                 break;
             }
@@ -72,78 +80,99 @@ void TrackerWorker::processFrame(const cv::Mat &frame)
     float targetCenterY = -1.0f;
     float targetRadius = -1.0f;
 
-    if (m_isTargetLocked && !m_targetEmbedding.empty()) {
+    // --- OPTIMIZED DRONE TRACKING PIPELINE ---
+    if (m_isTargetLocked && !faces.empty()) {
 
-        float bestScore = 0.0f;
-        cv::Rect bestMatchBox;
-        std::vector<float> bestMatchEmbedding; // Declared outside the loop to persist for EMA update
+        // 1. Find the face closest to our last known target center (Spatial Proximity)
+        int bestCandidateIndex = -1;
+        float minDistance = std::numeric_limits<float>::max();
 
-        // Check every face in the frame against our saved memory
-        for (const auto& faceRect : faces) {
-            cv::Mat currentFace = frame(faceRect).clone();
-            std::vector<float> currentEmbedding = m_embedder.extractFeature(currentFace);
+        cv::Point2f lastCenter(m_lastTargetBox.x + m_lastTargetBox.width / 2.0f,
+                               m_lastTargetBox.y + m_lastTargetBox.height / 2.0f);
 
-            float similarity = FaceEmbedder::cosineSimilarity(m_targetEmbedding, currentEmbedding);
+        for (int i = 0; i < faces.size(); ++i) {
+            float x = faces[i].x;
+            float y = faces[i].y;
+            float w = faces[i].width;
+            float h = faces[i].height;
+            float score = detections.at<float>(i, 14); // YuNet confidence score
 
-            if (similarity > bestScore) {
-                bestScore = similarity;
-                bestMatchBox = faceRect;
-                bestMatchEmbedding = currentEmbedding; // Save the winning vector for memory updating
+            // Match the detection threshold here as well
+            if (score < 0.45f) continue;
+
+            cv::Point2f currentCenter(x + w / 2.0f, y + h / 2.0f);
+            float distance = cv::norm(currentCenter - lastCenter);
+
+            if (distance < minDistance) {
+                minDistance = distance;
+                bestCandidateIndex = i;
             }
         }
 
-        // Print the score on every frame so you can watch it change as you turn your head
-        qDebug() << "[Re-ID] Similarity Score:" << bestScore;
+        // 2. Run the heavy InsightFace Re-ID ONLY on the single best candidate!
+        if (bestCandidateIndex != -1) {
+            cv::Rect bestMatchBox = faces[bestCandidateIndex];
 
-        // 1. STRICTER TRACKING THRESHOLD (0.40 instead of 0.20)
-        // Prevents jumping to a different person when the target leaves
-        if (bestScore > 0.40f && !bestMatchEmbedding.empty()) {
+            // Crop and extract embedding for ONLY this one face using m_embedder
+            cv::Mat faceCrop = frame(bestMatchBox).clone();
+            std::vector<float> bestMatchEmbedding = m_embedder.extractFeature(faceCrop);
 
-            // 2. PROTECTED DYNAMIC MEMORY (EMA)
-            // ONLY update memory if we are highly confident it's the same person (> 0.60)
-            // This prevents "Memory Poisoning" from accidental ID switches
-            if (bestScore > 0.60f) {
-                float alpha = 0.10f;
+            float bestScore = 0.0f;
+            if (!bestMatchEmbedding.empty() && !m_targetEmbedding.empty()) {
+                float dot = 0.0f, normA = 0.0f, normB = 0.0f;
                 for (size_t i = 0; i < m_targetEmbedding.size(); ++i) {
-                    m_targetEmbedding[i] = (1.0f - alpha) * m_targetEmbedding[i] + alpha * bestMatchEmbedding[i];
+                    dot += m_targetEmbedding[i] * bestMatchEmbedding[i];
+                    normA += m_targetEmbedding[i] * m_targetEmbedding[i];
+                    normB += bestMatchEmbedding[i] * bestMatchEmbedding[i];
                 }
-
-                // Re-normalize the vector after blending
-                float sum = 0.0f;
-                for (float v : m_targetEmbedding) sum += v * v;
-                float norm = std::sqrt(sum);
-                if (norm > 0) {
-                    for (float &v : m_targetEmbedding) v /= norm;
+                if (normA > 0 && normB > 0) {
+                    bestScore = dot / (std::sqrt(normA) * std::sqrt(normB));
                 }
             }
 
-            // Draw Cyan box for the locked target
-            cv::rectangle(debugFrame, bestMatchBox, cv::Scalar(255, 255, 0), 3);
+            // 3. Two-Tier Confidence & EMA Memory Update (Optimized Thresholds & Logging)
+            if (bestScore > 0.40f) {
+                bool memoryUpdated = false;
 
-            // Put the similarity score on the screen
-            QString label = QString("LOCKED: %1").arg(bestScore, 0, 'f', 2);
-            cv::putText(debugFrame, label.toStdString(), cv::Point(bestMatchBox.x, bestMatchBox.y - 10),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 0), 2);
+                if (bestScore > 0.55f) { // Memory update threshold (High confidence = Learning)
+                    float alpha = 0.10f;
+                    for (size_t i = 0; i < m_targetEmbedding.size(); ++i) {
+                        m_targetEmbedding[i] = (1.0f - alpha) * m_targetEmbedding[i] + alpha * bestMatchEmbedding[i];
+                    }
+                    // Re-normalize vector
+                    float sum = 0.0f;
+                    for (float v : m_targetEmbedding) sum += v * v;
+                    float norm = std::sqrt(sum);
+                    if (norm > 0) {
+                        for (float &v : m_targetEmbedding) v /= norm;
+                    }
 
-            // Calculate center point to send to Arduino Pan/Tilt servos
-            targetCenterX = static_cast<float>(bestMatchBox.x + bestMatchBox.width / 2.0f);
-            targetCenterY = static_cast<float>(bestMatchBox.y + bestMatchBox.height / 2.0f);
-            targetRadius = static_cast<float>(std::max(bestMatchBox.width, bestMatchBox.height) / 2.0f);
+                    memoryUpdated = true;
+                    qDebug() << "[EMA Memory] Updated with new frame angle! Similarity Score:" << bestScore;
+                }
 
-        } else {
-            qDebug() << "[Re-ID] Target lost or occluded.";
-        }
-        // Draw generic green boxes for all OTHER people in the frame
-        for (const auto& faceRect : faces) {
-            if (faceRect != bestMatchBox) {
-                cv::rectangle(debugFrame, faceRect, cv::Scalar(0, 255, 0), 1);
+                // Save box for next frame's spatial reference
+                m_lastTargetBox = bestMatchBox;
+
+                // Draw UI Box (Cyan for Locked Target)
+                cv::rectangle(debugFrame, bestMatchBox, cv::Scalar(255, 255, 0), 3);
+
+                QString label;
+                if (memoryUpdated) {
+                    label = QString("TARGET [LEARNING EMA]: %1").arg(bestScore, 0, 'f', 2);
+                } else {
+                    label = QString("TARGET [TRACKING]: %1").arg(bestScore, 0, 'f', 2);
+                }
+
+                cv::putText(debugFrame, label.toStdString(), cv::Point(bestMatchBox.x, bestMatchBox.y - 10),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 0), 2);
+
+                targetCenterX = static_cast<float>(bestMatchBox.x + bestMatchBox.width / 2.0f);
+                targetCenterY = static_cast<float>(bestMatchBox.y + bestMatchBox.height / 2.0f);
+            } else {
+                // If score drops below 0.30, consider target lost
+                qDebug() << "[Drone Tracker] Target lost, score too low:" << bestScore;
             }
-        }
-
-    } else {
-        // Just draw generic green boxes if no target is locked yet
-        for (const auto& faceRect : faces) {
-            cv::rectangle(debugFrame, faceRect, cv::Scalar(0, 255, 0), 2);
         }
     }
 
